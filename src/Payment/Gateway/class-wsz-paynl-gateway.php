@@ -6,6 +6,8 @@ if (!class_exists('WSZ_PayNL_Token_Support')) {
     require_once dirname(__DIR__, 3) . '/includes/class-wsz-paynl-token-support.php';
 }
 
+require_once __DIR__ . '/class-wsz-paynl-exchange-recovery.php';
+
 class WSZ_PayNL_Gateway_Integration
 {
     public const GATEWAY_ID = 'pay_gateway_creditcardsgrouped';
@@ -56,6 +58,9 @@ class WSZ_PayNL_Gateway_Integration
 
         // Order lookup is only a hint until the signature and order association are verified.
         $order = $this->resolve_order_from_token_exchange($payload);
+        if ($order instanceof WC_Order) {
+            WSZ_PayNL_Exchange_Recovery::acknowledge_if_queued($order, $raw, $payload);
+        }
         $verified = $order instanceof WC_Order ? $this->verified_token_exchange_payload($order, $raw, self::token_exchange_headers()) : null;
         if (!is_array($verified)) {
             self::respond_token_exchange(false, 'token_not_verified');

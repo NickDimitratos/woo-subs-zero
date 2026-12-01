@@ -18,7 +18,8 @@ $order = new class extends WC_Order {
     public function get_order_key() { return 'wc_customer_known_key'; }
     public function get_total() { return 50.0; }
     public function get_currency() { return 'EUR'; }
-    public function get_meta($key, $single = true) { return ''; }
+    public function get_transaction_id() { return '1234567890X1234'; }
+    public function get_meta($key, $single = true) { return $key === '_wsz_subscription_ids' ? array(45) : ''; }
     public function is_paid() { return $this->status === 'processing'; }
     public function payment_complete($transaction_id = '') { $this->status = 'processing'; }
     public function update_status($status, $note = '', $manual = false) { $this->status = $status; }
@@ -46,6 +47,19 @@ if (str_starts_with((string)($argv[1] ?? ''), 'signed')) {
         public function stream_seek($offset,$whence){if(SEEK_SET===$whence && 0===$offset){$this->offset=0;return true;}return false;}
     }
     stream_wrapper_unregister('php');stream_wrapper_register('php',WSZ_Mock_Card_Input_Stream::class);
+}
+if (in_array($argv[1] ?? '', array('legacy_get', 'legacy_get_gateway'), true)) {
+    $order->status = 'processing';
+    $_SERVER['REQUEST_METHOD'] = 'GET';
+    $_REQUEST = array('order_id' => $order->get_transaction_id(), 'action' => 'token', 'recurring_id' => 'VY-TEST-TEST-0001');
+    add_filter('wsz_subs_paynl_token_exchange_order', static fn() => $order);
+    function as_has_scheduled_action($hook, $args, $group) { return false; }
+    function as_schedule_single_action($time, $hook, $args, $group, $unique) {
+        return $hook === 'wsz_subs_check_paynl_parent_order_token' && $args === array('order_id' => 44) ? 1 : 0;
+    }
+    if ($argv[1] === 'legacy_get_gateway') {
+        (new WSZ_PayNL_Gateway_Integration())->intercept_paynl_token_exchange();
+    }
 }
 register_shutdown_function(static function()use($order){echo "\nORDER_STATUS=".$order->status;});
 (new WSZ_Webhook_Handler(new WSZ_Subscription_Manager()))->handle_gateway_exchange();

@@ -46,6 +46,14 @@ if (!function_exists('update_option')) {
     }
 }
 
+if (!function_exists('wp_remote_get')) {
+    function wp_remote_get($url, $args = array())
+    {
+        $GLOBALS['wsz_paynl_exchange_gets'][] = array($url, $args);
+        return array_shift($GLOBALS['wsz_paynl_exchange_responses']);
+    }
+}
+
 if (!function_exists('wp_remote_post')) {
     function wp_remote_post($url, $args = array())
     {
@@ -155,6 +163,45 @@ final class PayNLGatewayIntegrationTest extends TestCase
         unset($GLOBALS['wsz_paynl_test_plugin_credentials']);
 
         parent::tearDown();
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('exchangeHistoryCases')]
+    public function test_legacy_token_is_read_only_from_matching_provider_detail(array $changes, int $http_status, bool $expected): void
+    {
+        $transaction = '1234567890X1234';
+        $order = $this->createMock(WC_Order::class);
+        $order->method('get_customer_id')->willReturn(7);
+        $order->method('is_paid')->willReturn(true);
+        $order->method('get_transaction_id')->willReturn($transaction);
+        $order->method('get_payment_method')->willReturn('pay_gateway_mastercard');
+        $order->method('get_meta')->willReturnMap(array(array('_wsz_subscription_ids', true, array(11))));
+        $row = array('code' => 'UL-0000-0000-0001', 'action' => 'token', 'orderId' => $transaction);
+        $detail = array_replace_recursive($row + array(
+            'service' => array('code' => 'SL-fixture'),
+            'requestBody' => array('order_id' => $transaction, 'recurring_id' => 'VY-TEST-TEST-0001', 'customer_name' => 'excluded'),
+        ), $changes);
+        $GLOBALS['wsz_paynl_exchange_gets'] = array();
+        $GLOBALS['wsz_paynl_exchange_responses'] = array(
+            array('response' => array('code' => 200), 'body' => json_encode(array('exchanges' => array($row)))),
+            array('response' => array('code' => $http_status), 'body' => json_encode($detail)),
+        );
+        $result = WSZ_PayNL_Exchange_Recovery::lookup($order, array('username' => 'fixture', 'password' => 'fixture', 'service_id' => 'SL-fixture'));
+        $this->assertSame($expected ? array('action' => 'token', 'order_id' => $transaction, 'recurring_id' => 'VY-TEST-TEST-0001') : array(), $result);
+        $this->assertCount(2, $GLOBALS['wsz_paynl_exchange_gets']);
+        $this->assertSame('https://rest.pay.nl/v2/exchanges/info/UL-0000-0000-0001', $GLOBALS['wsz_paynl_exchange_gets'][1][0]);
+        $this->assertSame(0, $GLOBALS['wsz_paynl_exchange_gets'][1][1]['redirection']);
+    }
+
+    public static function exchangeHistoryCases(): array
+    {
+        return array(
+            'verified provider record' => array(array(), 200, true),
+            'other sales location' => array(array('service' => array('code' => 'SL-other')), 200, false),
+            'other original transaction' => array(array('requestBody' => array('order_id' => 'other')), 200, false),
+            'other exchange' => array(array('code' => 'UL-0000-0000-0002'), 200, false),
+            'token missing' => array(array('requestBody' => array('recurring_id' => '')), 200, false),
+            'provider unavailable' => array(array(), 503, false),
+        );
     }
 
     public function test_register_gateway_ids_adds_creditcards_grouped_gateway(): void

@@ -55,7 +55,7 @@ class WSZ_Payment_Handler
         add_action('woocommerce_order_status_processing', array($this, 'sync_subscriptions_from_paid_parent_order'), 20, 2);
         add_action('woocommerce_order_status_completed', array($this, 'sync_subscriptions_from_paid_parent_order'), 20, 2);
         add_action('wsz_subs_subscription_activated', array($this, 'sync_subscription_from_parent_order'), 20, 1);
-        add_action('wsz_subs_check_paynl_parent_order_token', array($this, 'process_delayed_paynl_parent_order_token_check'), 10, 1);
+        add_action('wsz_subs_check_paynl_parent_order_token', array($this, 'process_delayed_paynl_parent_order_token_check'), 10, 2);
         add_action('wsz_subs_paynl_token_exchange_saved', array($this, 'sync_subscriptions_from_paid_parent_order'), 20, 1);
         add_filter('woocommerce_subscription_payment_meta', array($this, 'register_subscription_payment_meta'), 10, 2);
     }
@@ -593,7 +593,7 @@ class WSZ_Payment_Handler
         return $payment_meta;
     }
 
-    public function process_delayed_paynl_parent_order_token_check(int $order_id): void
+    public function process_delayed_paynl_parent_order_token_check(int $order_id, int $attempt = 0): void
     {
         if ($order_id <= 0 || !function_exists('wc_get_order')) {
             return;
@@ -612,6 +612,25 @@ class WSZ_Payment_Handler
 
         if ($token_id <= 0) {
             $token_id = $this->recover_paynl_token_id_from_order_meta($order, false);
+        }
+
+        if ($token_id <= 0 && class_exists('WSZ_PayNL_Exchange_Recovery') && WSZ_PayNL_Exchange_Recovery::eligible($order)) {
+            $customer_id = $order->get_customer_id();
+            $gateway = new WSZ_PayNL_Gateway_Integration();
+            $verified = WSZ_PayNL_Exchange_Recovery::lookup($order, $gateway->get_recurring_credentials($order, $order));
+            // A signed notification may have arrived while PAY.nl was answering.
+            $order = wc_get_order($order_id);
+            if (!$order instanceof WC_Order || !WSZ_PayNL_Exchange_Recovery::eligible($order)
+                || $order->get_customer_id() !== $customer_id || $order->get_payment_method() !== $gateway_id) {
+                return;
+            }
+            $token_id = $this->resolve_token_id_from_order($order);
+            if ($token_id <= 0 && $verified && $verified['order_id'] === $order->get_transaction_id()) {
+                $token_id = $gateway->store_recurring_payment_token($order, $verified);
+            }
+            if ($token_id <= 0 && $attempt < 2 && WSZ_PayNL_Exchange_Recovery::schedule($order_id, $attempt + 1, 300 * ($attempt + 1))) {
+                return;
+            }
         }
 
         if ($token_id <= 0) {
