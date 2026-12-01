@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.1.62] - 2026-12-01
+
+### Fixed
+
+- Recover missing PAY.nl card tokens for paid subscription orders by verifying PAY.nl's merchant exchange history. Legacy GET notifications queue a check without storing their token or changing payment status.
+
 ## [0.1.61] - 2026-11-05
 
 ### Added

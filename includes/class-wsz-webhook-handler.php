@@ -59,6 +59,9 @@ class WSZ_Webhook_Handler
 
         $is_token = $this->is_token_exchange_payload($payload);
         if ($is_token) {
+            if ($integration) {
+                WSZ_PayNL_Exchange_Recovery::acknowledge_if_queued($order, $raw, $payload);
+            }
             $verified = $integration ? $integration->verified_token_exchange_payload($order, $raw, WSZ_PayNL_Gateway_Integration::token_exchange_headers()) : null;
             if (!is_array($verified)) {
                 if (class_exists('WSZ_PayNL_Gateway_Integration')) {

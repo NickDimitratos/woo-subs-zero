@@ -42,6 +42,19 @@ final class WebhookIdempotencyTest extends TestCase
         $this->assertNotSame($same_payload_key, $changed_state_key);
     }
 
+    public function test_legacy_paynl_callbacks_acknowledge_a_check_queued_by_local_order_id(): void
+    {
+        foreach (array('legacy_get', 'legacy_get_gateway') as $route) {
+            $process = proc_open(array(PHP_BINARY, dirname(__DIR__) . '/fixtures/paynl-card-generic-webhook.php', $route), array(1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $pipes);
+            $output = stream_get_contents($pipes[1]);
+            $errors = stream_get_contents($pipes[2]);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            $this->assertSame(0, proc_close($process), $errors);
+            $this->assertStringStartsWith('TRUE| Verification queued', $output);
+        }
+    }
+
     public function test_paynl_order_key_without_provider_verification_cannot_mark_paid(): void
     {
         $process = proc_open(array(PHP_BINARY, dirname(__DIR__) . '/fixtures/paynl-card-generic-webhook.php', 'unsigned'), array(1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $pipes);
