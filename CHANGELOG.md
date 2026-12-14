@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.1.63] - 2026-12-14
+
+### Added
+
+- Allow storage integrations to prepare combined manual renewal orders and display the covered instalments in payment emails.
+- Support optional SEPA authorisation on eligible first-payment pages for the signed-in order owner.
+
+### Fixed
+
+- Count all covered instalments once when a combined manual renewal settles.
+
 ## [0.1.62] - 2026-12-01
 
 ### Fixed

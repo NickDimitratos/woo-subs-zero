@@ -19,8 +19,11 @@ final class WSZ_Renewal_Email_Template
         $number = (int) $order->get_meta('_wsz_manual_payment_number', true);
         $total = (int) $order->get_meta('_wsz_manual_payment_total', true);
         if ($number > 0 && $total >= $number) {
-            $details[__('Payment', 'woo-subzero')] = $number . ' / ' . $total;
-            $details[__('Remaining after this payment', 'woo-subzero')] = (string) ($total - $number);
+            $count = max(1, (int) $order->get_meta('_wsz_manual_payment_count', true));
+            $last = min($total, $number + $count - 1);
+            $range = $last > $number ? $number . '–' . $last : (string) $number;
+            $details[__('Payment', 'woo-subzero')] = $range . ' / ' . $total;
+            $details[__('Remaining after this payment', 'woo-subzero')] = (string) ($total - $last);
         }
         $reference = $subscription->get_meta('_wsz_contract_reference', true);
         if (!is_scalar($reference) || '' === trim((string) $reference)) {

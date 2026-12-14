@@ -1223,6 +1223,26 @@ final class RenewalEngineTest extends TestCase
         $this->assertCount(1, $GLOBALS['wsz_test_scheduled_actions']);
     }
 
+    public function test_combined_manual_payment_counts_each_covered_month_once(): void
+    {
+        $sub = $this->create_context_order(901, array(), array('status' => 'on-hold', 'meta' => array(
+            '_wsz_completed_payments' => 1, '_wsz_total_payments' => 4, '_wsz_next_payment' => '2027-01-15 00:00:00',
+            '_wsz_billing_period' => 'month', '_wsz_billing_interval' => 1,
+        )));
+        $order = $this->create_context_order(902, array(), array('status' => 'processing', 'payment_method' => 'stripe', 'meta' => array(
+            '_wsz_subscription_id' => 901, '_wsz_manual_renewal_waiting' => 'yes', '_wsz_manual_payment_count' => 2,
+        )));
+        $manager = $this->getMockBuilder(WSZ_Subscription_Manager::class)->onlyMethods(array('acquire_lock', 'release_lock', 'get_test_cycle_minutes', 'should_send_test_cycle_notifications'))->getMock();
+        $manager->method('acquire_lock')->willReturn(true);
+        $handler = $this->getMockBuilder(WSZ_Payment_Handler::class)->disableOriginalConstructor()->getMock();
+        $engine = new WSZ_Renewal_Engine($manager, $handler, $this->createMock(WSZ_Retry_Manager::class));
+        $engine->handle_async_payment_complete($sub, $order);
+        $engine->handle_async_payment_complete($sub, $order);
+        $this->assertSame('active', $sub->get_status());
+        $this->assertSame(3, $manager->get_completed_payments($sub));
+        $this->assertCount(1, $GLOBALS['wsz_test_scheduled_actions']);
+    }
+
     public function test_old_scheduled_key_cannot_charge_the_next_billing_cycle_early(): void
     {
         $sub = $this->create_context_order(901, array(), array('status' => 'active', 'meta' => array(
