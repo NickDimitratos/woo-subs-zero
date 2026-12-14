@@ -289,6 +289,9 @@ final class WSZ_Customer_Subscriptions
             if (!($email instanceof WSZ_Manual_Renewal_Email) || !$email->is_enabled()) {
                 return 'email_disabled';
             }
+            if (!apply_filters('wsz_subs_prepare_manual_order', true, $subscription, $order, true)) {
+                return 'subscription_review';
+            }
             // Ensure a payment made immediately after delivery completes the manual cycle.
             $order->update_meta_data('_wsz_manual_renewal_waiting', 'yes');
             $order->save();
@@ -325,6 +328,9 @@ final class WSZ_Customer_Subscriptions
             || (int) $subscription->get_customer_id() <= 0
             || (int) $subscription->get_customer_id() !== (int) $order->get_customer_id()
             || (int) $order->get_meta('_wsz_subscription_id', true) !== (int) $subscription->get_id()) {
+            return;
+        }
+        if (!apply_filters('wsz_subs_prepare_manual_order', true, $subscription, $order)) {
             return;
         }
         $order->update_meta_data('_wsz_manual_renewal_waiting', 'yes');

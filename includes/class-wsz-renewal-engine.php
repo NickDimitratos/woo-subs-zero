@@ -336,7 +336,12 @@ class WSZ_Renewal_Engine
                 $subscription->update_meta_data('_wsz_counted_renewal_ids', array_values(array_filter(array_unique($counted_orders))));
                 $subscription->update_meta_data('_wsz_last_counted_renewal_id', $order->get_id());
             }
-            $this->subscription_manager->increment_completed_payments($subscription, 1);
+            // A single settled manual order may represent several overdue instalments.
+            $step = 1;
+            if ('yes' === $order->get_meta('_wsz_manual_renewal_waiting', true)) {
+                $step = max(1, (int) $order->get_meta('_wsz_manual_payment_count', true));
+            }
+            $this->subscription_manager->increment_completed_payments($subscription, $step);
         }
         $subscription->save();
         $this->retry_manager->cancel_pending_retries($order);
