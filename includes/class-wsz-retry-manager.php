@@ -20,7 +20,74 @@ class WSZ_Retry_Manager
 
     public function init(): void
     {
+        add_filter('woocommerce_order_actions', array($this, 'card_actions'), 10, 2);
+        add_action('woocommerce_order_actions_start', array($this, 'card_fields'));
+        add_action('woocommerce_order_action_wsz_retry_expired_card', array($this, 'retry_expired_card'));
         add_action('wsz_subs_process_retry', array($this, 'process_retry'), 10, 3);
+    }
+
+    /** Only recover the first orphaned retry. Never compete with a queued worker. */
+    private function orphaned_card(WC_Order $order): ?WC_Order
+    {
+        $sid = (int) $order->get_meta('_wsz_subscription_id', true);
+        $args = array('subscription_id' => $sid, 'order_id' => $order->get_id(), 'attempt' => 1);
+        if (!$sid || !current_user_can('manage_woocommerce') || !current_user_can('edit_shop_order', $order->get_id())
+            || 'shop_order' !== $order->get_type() || !$order->needs_payment() || $order->is_paid()
+            || '' !== (string) $order->get_transaction_id() || (float) $order->get_total() <= 0
+            || 1 !== (int) $order->get_meta(self::ATTEMPT_META_KEY, true)
+            || 'pending' !== ($this->get_retry_records($order)[1]['status'] ?? '')
+            || $order->get_meta('_wsz_card_retry_consumed', true) || $order->get_meta('_wsz_paynl_card_review', true)
+            || $order->get_meta('_wsz_cycle_completed', true) === 'yes' || 'yes' === $order->get_meta('_wsz_async_payment_pending', true)
+            || !function_exists('as_has_scheduled_action') || as_has_scheduled_action('wsz_subs_process_retry', $args, WSZ_Subscription_Manager::ACTION_GROUP)
+            || !WSZ_PayNL_Gateway_Integration::is_supported_gateway_id($order->get_payment_method())) {
+            return null;
+        }
+        $sub = $this->subscription_manager->get_subscription($sid);
+        if (!$sub instanceof WC_Order || 'on-hold' !== $sub->get_status() || !$order->get_customer_id()
+            || $order->get_customer_id() !== $sub->get_customer_id() || $order->get_payment_method() !== $sub->get_payment_method()
+            || $sub->get_currency() !== $order->get_currency() || (float) $sub->get_total() !== (float) $order->get_total()
+            || $this->subscription_manager->has_completed_all_payments($sub) || $this->subscription_manager->is_manual_renewal($sub)
+            || !WSZ_PayNL_Gateway_Integration::has_valid_recurring_payment_token($sub, (int) $sub->get_meta('_payment_token_id', true))) {
+            return null;
+        }
+        $related = $this->subscription_manager->get_related_orders($sub, 'renewal');
+        return end($related) === $order->get_id() ? $sub : null;
+    }
+
+    private function card_nonce(WC_Order $order): string
+    {
+        return implode('|', array('wsz_expired', $order->get_id(), $order->get_customer_id(), $order->get_currency(),
+            $order->get_total(), $order->get_payment_method(), $order->get_meta('_wsz_subscription_id', true)));
+    }
+
+    public function card_actions(array $actions, $order = null): array
+    {
+        if ($order instanceof WC_Order && $this->orphaned_card($order)) {
+            $actions['wsz_retry_expired_card'] = sprintf(__('Retry saved card once (%1$s %2$s)', 'woo-subzero'), $order->get_currency(), $order->get_total());
+        }
+        return $actions;
+    }
+
+    public function card_fields($id): void
+    {
+        $order = wc_get_order($id);
+        if ($order instanceof WC_Order && $this->orphaned_card($order)) {
+            echo '<li><label>' . esc_html__('Expired PAY.nl order ID for a one-time retry. First check there are no other open or paid attempts.', 'woo-subzero')
+                . '<input type="text" name="wsz_expired_id" autocomplete="off"></label>';
+            wp_nonce_field($this->card_nonce($order), 'wsz_expired_nonce', false);
+            echo '</li>';
+        }
+    }
+
+    public function retry_expired_card(WC_Order $order): void
+    {
+        if ('POST' !== ($_SERVER['REQUEST_METHOD'] ?? '') || !is_string($_POST['wsz_expired_nonce'] ?? null)
+            || !wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['wsz_expired_nonce'])), $this->card_nonce($order))
+            || !is_string($_POST['wsz_expired_id'] ?? null) || !$this->orphaned_card($order)) {
+            return;
+        }
+        $id = sanitize_text_field(wp_unslash($_POST['wsz_expired_id']));
+        $this->run_retry((int) $order->get_meta('_wsz_subscription_id', true), $order->get_id(), 1, $id);
     }
 
     public function get_retry_rules(): array
@@ -73,6 +140,7 @@ class WSZ_Retry_Manager
         }
 
         if ($this->subscription_manager->has_completed_all_payments($subscription)
+            || 'yes' === $renewal_order->get_meta('_wsz_card_retry_consumed', true)
             || 'PAY-1001' === $renewal_order->get_meta('_wsz_paynl_card_review', true)
             || 'yes' === $renewal_order->get_meta('_wsz_async_payment_pending', true) || '' !== $renewal_order->get_meta('_wsz_paynl_sepa_state', true)) {
             return false; // Never retry settled plans or unresolved provider requests.
@@ -176,6 +244,11 @@ class WSZ_Retry_Manager
 
     public function process_retry(int $subscription_id, int $order_id, int $attempt): void
     {
+        $this->run_retry($subscription_id, $order_id, $attempt, null);
+    }
+
+    private function run_retry(int $subscription_id, int $order_id, int $attempt, ?string $expired_id): void
+    {
         if (!$this->subscription_manager->acquire_lock('retry_' . $order_id, $attempt, 300)) {
             return;
         }
@@ -186,6 +259,7 @@ class WSZ_Retry_Manager
             $renewal_order = wc_get_order($order_id);
             if (!($subscription instanceof WC_Order) || !($renewal_order instanceof WC_Order)) return;
             if ($this->subscription_manager->has_completed_all_payments($subscription)
+                || 'yes' === $renewal_order->get_meta('_wsz_card_retry_consumed', true)
                 || 'PAY-1001' === $renewal_order->get_meta('_wsz_paynl_card_review', true)
                 || 'yes' === $renewal_order->get_meta('_wsz_async_payment_pending', true) || '' !== $renewal_order->get_meta('_wsz_paynl_sepa_state', true)) {
                 $this->cancel_pending_retries($renewal_order);
@@ -202,6 +276,23 @@ class WSZ_Retry_Manager
                     array('reason' => 'not_eligible')
                 );
                 return;
+            }
+
+            if (null !== $expired_id) {
+                $gateway = new WSZ_PayNL_Gateway_Integration($this->subscription_manager);
+                if (!$this->orphaned_card($renewal_order)
+                    || 'expired' !== WSZ_PayNL_Exchange_Recovery::renewal_status($renewal_order, $expired_id,
+                        $gateway->get_recurring_credentials($renewal_order, $subscription))) {
+                    $renewal_order->add_order_note(__('Card retry skipped. Could not verify the matching expired PAY.nl order.', 'woo-subzero'));
+                    return;
+                }
+                $renewal_order = wc_get_order($order_id);
+                if (!$renewal_order instanceof WC_Order || !$this->orphaned_card($renewal_order)
+                    || !wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['wsz_expired_nonce'])), $this->card_nonce($renewal_order))) {
+                    return;
+                }
+                $renewal_order->update_meta_data('_wsz_card_retry_consumed', 'yes');
+                $renewal_order->save_meta_data();
             }
 
             $this->update_retry_record($renewal_order, $attempt, 'processing', 0, 'processing');
@@ -267,7 +358,9 @@ class WSZ_Retry_Manager
                 $attempt,
                 array('reason' => 'payment_not_completed')
             );
-            $this->queue_retry($subscription, $renewal_order, sprintf('retry_%d_failed', $attempt));
+            if (null === $expired_id) {
+                $this->queue_retry($subscription, $renewal_order, sprintf('retry_%d_failed', $attempt));
+            }
         } catch (Throwable $throwable) {
             $this->update_retry_record($renewal_order, $attempt, 'failed', 0, $throwable->getMessage());
             $this->log_retry_event(

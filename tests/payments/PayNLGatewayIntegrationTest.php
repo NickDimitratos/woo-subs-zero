@@ -165,6 +165,34 @@ final class PayNLGatewayIntegrationTest extends TestCase
         parent::tearDown();
     }
 
+    public function test_card_status_requires_matching_authenticated_provider_order(): void
+    {
+        $order = $this->createMock(WC_Order::class);
+        $order->method('get_id')->willReturn(42);
+        $order->method('get_total')->willReturn(0.10);
+        $order->method('get_currency')->willReturn('EUR');
+        $id = '51332142034X14a9';
+        $credentials = array('username' => 'fixture', 'password' => 'fixture', 'service_id' => 'SL-fixture');
+        $data = array('orderId' => $id, 'serviceId' => 'SL-fixture', 'reference' => 'WSZ-R42',
+            'amount' => array('value' => 10, 'currency' => 'EUR'), 'status' => array('code' => 100));
+        $GLOBALS['wsz_paynl_exchange_gets'] = array();
+        foreach (array(
+            array(array(), 'paid'), array(array('status' => array('code' => 20)), 'pending'),
+            array(array('status' => array('code' => -80, 'action' => 'EXPIRED')), 'expired'),
+            array(array('serviceId' => 'other'), null), array(array('reference' => 'WSZ-R43'), null),
+            array(array('orderId' => 'other'), null), array(array('integration' => array('test' => true)), null),
+            array(array('amount' => array('value' => 9)), null), array(array('amount' => array('currency' => 'USD')), null),
+            array(array('amountRefunded' => array('value' => 10)), null), array(array('amountPaid' => array('value' => 0)), null),
+        ) as [$patch, $expected]) {
+            $GLOBALS['wsz_paynl_exchange_responses'] = array(array('response' => array('code' => 200),
+                'body' => json_encode(array_replace_recursive($data, $patch))));
+            self::assertSame($expected, WSZ_PayNL_Exchange_Recovery::renewal_status($order, $id, $credentials));
+        }
+        self::assertSame('https://connect.pay.nl/v1/orders/' . $id . '/status', $GLOBALS['wsz_paynl_exchange_gets'][0][0]);
+        self::assertNull(WSZ_PayNL_Exchange_Recovery::renewal_status($order, '../invalid', $credentials));
+        self::assertCount(11, $GLOBALS['wsz_paynl_exchange_gets']);
+    }
+
     #[\PHPUnit\Framework\Attributes\DataProvider('exchangeHistoryCases')]
     public function test_legacy_token_is_read_only_from_matching_provider_detail(array $changes, int $http_status, bool $expected): void
     {

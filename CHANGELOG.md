@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Verify legacy PAY.nl card renewal notifications against the provider before settling the order and subscription. Ignore stale expirations.
+- Allow managers to recover an orphaned first card retry once after verifying the expired PAY.nl order. Block automatic follow-up attempts.
 - Prefer the original checkout IP for PAY.nl card renewals when the customer matches, avoiding the staff IP captured during an admin run.
 - Stop automatic retries for an order that returned PAY-1001. The provider may still have an open payment. Check its WSZ-R reference before collecting again.
 - Show PAY-1001 in order notes and log only recognized provider field names when supplied.
