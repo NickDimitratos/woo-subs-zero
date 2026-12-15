@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.1.64] - 2026-12-15
+
+### Fixed
+
+- Prefer the original checkout IP for PAY.nl card renewals when the customer matches, avoiding the staff IP captured during an admin run.
+- Stop automatic retries for an order that returned PAY-1001. The provider may still have an open payment. Check its WSZ-R reference before collecting again.
+- Show PAY-1001 in order notes and log only recognized provider field names when supplied.
+
 ## [0.1.63] - 2026-12-14
 
 ### Added

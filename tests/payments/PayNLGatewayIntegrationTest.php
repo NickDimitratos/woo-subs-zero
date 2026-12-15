@@ -519,6 +519,80 @@ final class PayNLGatewayIntegrationTest extends TestCase
         );
     }
 
+    public static function checkoutIpCases(): array
+    {
+        return array(
+            'same customer' => array(42, '203.0.113.15', '203.0.113.15'),
+            'different customer' => array(43, '203.0.113.15', '198.51.100.8'),
+            'invalid checkout IP' => array(42, 'invalid', '198.51.100.8'),
+        );
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('checkoutIpCases')]
+    public function test_mit_uses_original_checkout_ip_instead_of_staff_renewal_ip(int $customer, string $address, string $expected): void
+    {
+        $parent = $this->createMock(WC_Order::class);
+        $parent->method('get_customer_id')->willReturn($customer);
+        $parent->method('get_customer_ip_address')->willReturn($address);
+        $GLOBALS['wsz_test_orders'][10311] = $parent;
+        $sub = $this->createMock(WC_Order::class);
+        $sub->method('get_customer_id')->willReturn(42);
+        $sub->method('get_meta')->willReturnMap(array(array('_wsz_parent_order_id', true, 10311)));
+        $order = $this->createMock(WC_Order::class);
+        $order->method('get_customer_id')->willReturn(42);
+        $order->method('get_customer_ip_address')->willReturn('198.51.100.8');
+        try {
+            $method = new ReflectionMethod(WSZ_PayNL_Gateway_Integration::class, 'build_authorize_payload');
+            $payload = $method->invoke(new WSZ_PayNL_Gateway_Integration(), 'VY-9212-9171-2390', 0.10, 'EUR', $order, $sub, 'SL-1234-1234');
+            $this->assertSame($expected, $payload['transaction']['ipAddress']);
+            $this->assertSame(10, $payload['transaction']['amount']);
+        } finally {
+            unset($GLOBALS['wsz_test_orders'][10311]);
+        }
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('invalidOrderResponses')]
+    public function test_pay_1001_does_not_resubmit_an_unresolved_authorization(array $request, ?string $field): void
+    {
+        $GLOBALS['wsz_paynl_test_plugin_credentials'] = array(
+            'token_code' => 'AT-1234-5678', 'api_token' => 'test-api-token', 'service_id' => 'SL-1234-5678',
+        );
+        $GLOBALS['wsz_paynl_test_http_response'] = array(
+            'response' => array('code' => 200),
+            'body' => json_encode(array('request' => $request)),
+        );
+        $order = $this->createMock(WC_Order::class);
+        $order->method('get_id')->willReturn(10313);
+        $order->method('get_payment_method')->willReturn('pay_gateway_visa');
+        $meta = new ArrayObject();
+        $order->method('update_meta_data')->willReturnCallback(static function ($key, $value) use ($meta) { $meta[$key] = $value; });
+        $order->method('get_meta')->willReturnCallback(static fn ($key) => $meta[$key] ?? '');
+        $order->expects($this->once())->method('save');
+        $sub = $this->createMock(WC_Order::class);
+        $sub->method('get_id')->willReturn(10312);
+        $gateway = new WSZ_PayNL_Gateway_Integration();
+        for ($i = 0; $i < 2; $i++) {
+            $result = $gateway->charge_recurring_payment('VY-9212-9171-2390', 0.10, 'EUR', $order, $sub);
+            $this->assertFalse($result['paid']);
+            $this->assertStringContainsString('PAY-1001', $result['message']);
+        }
+        $this->assertSame('PAY-1001', $meta['_wsz_paynl_card_review']);
+        $this->assertCount(1, $GLOBALS['wsz_paynl_test_http_requests']);
+        $context = $GLOBALS['wsz_admin_test_options']['wsz_subs_diagnostic_logs'][0]['context'];
+        $this->assertSame($field, $context['request_error_field'] ?? null);
+        $this->assertStringNotContainsString('sensitive details', json_encode($context));
+    }
+
+    public static function invalidOrderResponses(): array
+    {
+        $error = array('result' => '0', 'errorId' => 'PAY-1001');
+        return array(
+            'only the fields recorded in diagnostics' => array($error, null),
+            'known field name' => array($error + array('errorFieldName' => 'transaction.ipAddress'), 'transaction.ipAddress'),
+            'untrusted field name' => array($error + array('errorFieldName' => 'sensitive details', 'errorMessage' => 'sensitive details'), null),
+        );
+    }
+
     public function test_authorize_payload_uses_paynl_authorize_token_shape(): void
     {
         $integration = new WSZ_PayNL_Gateway_Integration();
@@ -961,7 +1035,7 @@ final class PayNLGatewayIntegrationTest extends TestCase
         $GLOBALS['wsz_paynl_test_plugin_credentials'] = array('token_code' => 'AT-1234-5678', 'api_token' => 'mock-api-password', 'service_id' => 'SL-1234-5678');
         $sensitive = array('mock-api-password', 'VY-9212-9171-2390', 'NL91ABNA0417164300', base64_encode('AT-1234-5678:mock-api-password'));
         $GLOBALS['wsz_paynl_test_http_response'] = array('response' => array('code' => 400), 'body' => json_encode(array(
-            'request' => array('result' => 0, 'errorId' => 'PAY-1404', 'errorMessage' => 'Rejected: ' . implode(' ', $sensitive)),
+            'request' => array('result' => 0, 'errorId' => 'PAY-1404', 'errorFieldName' => $sensitive[1], 'errorMessage' => 'Rejected: ' . implode(' ', $sensitive)),
             'payment' => array('bankMessage' => 'Bank data: ' . implode(' ', $sensitive)),
         )));
         add_filter('wsz_subs_paynl_authorize_endpoint', static fn () => 'https://payment.pay.nl/v1/Payment/authorize/json?credential=mock-api-password');

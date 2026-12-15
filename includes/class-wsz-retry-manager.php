@@ -73,8 +73,9 @@ class WSZ_Retry_Manager
         }
 
         if ($this->subscription_manager->has_completed_all_payments($subscription)
+            || 'PAY-1001' === $renewal_order->get_meta('_wsz_paynl_card_review', true)
             || 'yes' === $renewal_order->get_meta('_wsz_async_payment_pending', true) || '' !== $renewal_order->get_meta('_wsz_paynl_sepa_state', true)) {
-            return false; // Fully paid plans and accepted/uncertain bank collections must never be retried.
+            return false; // Never retry settled plans or unresolved provider requests.
         }
 
         $settings = (array) get_option('wsz_subs_options', array());
@@ -185,6 +186,7 @@ class WSZ_Retry_Manager
             $renewal_order = wc_get_order($order_id);
             if (!($subscription instanceof WC_Order) || !($renewal_order instanceof WC_Order)) return;
             if ($this->subscription_manager->has_completed_all_payments($subscription)
+                || 'PAY-1001' === $renewal_order->get_meta('_wsz_paynl_card_review', true)
                 || 'yes' === $renewal_order->get_meta('_wsz_async_payment_pending', true) || '' !== $renewal_order->get_meta('_wsz_paynl_sepa_state', true)) {
                 $this->cancel_pending_retries($renewal_order);
                 return;
