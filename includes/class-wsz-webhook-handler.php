@@ -91,6 +91,12 @@ class WSZ_Webhook_Handler
         if (!is_bool($verified_paid)) {
             if ($is_paynl) {
                 $integration = new WSZ_PayNL_Gateway_Integration($this->subscription_manager);
+                if ('GET' === ($_SERVER['REQUEST_METHOD'] ?? '') && '' === $raw
+                    && WSZ_PayNL_Gateway_Integration::is_supported_gateway_id($order->get_payment_method())
+                    && (int) $order->get_meta('_wsz_subscription_id', true) > 0) {
+                    $this->handle_card_notification($integration, $order, $payload);
+                    return;
+                }
                 $status = $integration->verified_order_exchange_status($order, $raw, WSZ_PayNL_Gateway_Integration::token_exchange_headers());
                 if ('pending' === $status) {
                     $this->respond_gateway_result($is_paynl_json_order, true, 'pending');
@@ -131,6 +137,39 @@ class WSZ_Webhook_Handler
         $this->hold_order_subscriptions($order);
         $this->mark_webhook_processed($idempotency_key);
         $this->respond_gateway_result($is_paynl_json_order, true, 'not_paid');
+    }
+
+    private function handle_card_notification(WSZ_PayNL_Gateway_Integration $integration, WC_Order $order, array $hint): void
+    {
+        $id = $hint['order_id'] ?? $hint['orderid'] ?? '';
+        $sub = $this->subscription_manager->get_subscription((int) $order->get_meta('_wsz_subscription_id', true));
+        if (!$sub instanceof WC_Order || !$order->get_customer_id() || $sub->get_customer_id() !== $order->get_customer_id()
+            || !in_array($sub->get_status(), array('active', 'on-hold'), true)
+            || $this->subscription_manager->is_manual_renewal($sub)
+            || 'yes' === $order->get_meta('_wsz_cycle_completed', true)
+            || (!$order->is_paid() && !in_array($order->get_status(), array('pending', 'failed', 'on-hold'), true))) {
+            $this->respond_true('inactive_or_completed');
+        }
+        $status = is_string($id) ? WSZ_PayNL_Exchange_Recovery::renewal_status(
+            $order, $id, $integration->get_recurring_credentials($order, $sub)
+        ) : null;
+        if ('paid' !== $status) {
+            // An expired earlier attempt must never fail a newer retry on the same Woo order.
+            $this->respond_gateway_result(false, null !== $status, $status ?? 'verification_unavailable');
+            return;
+        }
+        $order = wc_get_order($order->get_id());
+        if (!$order instanceof WC_Order || (!$order->is_paid() && !$order->needs_payment())) {
+            $this->respond_unverified('order_unavailable');
+        }
+        if (!$order->is_paid()) {
+            $this->apply_paid_exchange_to_order($order, array('transaction_id' => $id));
+        }
+        if ($order->is_paid() && 'yes' !== $order->get_meta('_wsz_cycle_completed', true)) {
+            do_action('wsz_subs_async_renewal_payment_complete', $sub, $order);
+        }
+        $complete = 'yes' === $order->get_meta('_wsz_cycle_completed', true);
+        $this->respond_gateway_result(false, $complete, $complete ? 'paid' : 'cycle_pending');
     }
 
     private function activate_order_subscriptions(WC_Order $order): void

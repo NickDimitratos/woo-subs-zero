@@ -318,6 +318,12 @@ class WSZ_PayNL_Gateway_Integration
         WC_Order $renewal_order,
         WC_Order $subscription
     ): array {
+        // A PAY-1001 response can leave an open payment at PAY.nl even without a transaction ID.
+        $review_message = __('PAY.nl PAY-1001: invalid order data. Check the existing WSZ-R order reference in PAY.nl before attempting another charge.', 'woo-subzero');
+        if ('PAY-1001' === $renewal_order->get_meta('_wsz_paynl_card_review', true)) {
+            return array('paid' => false, 'message' => $review_message);
+        }
+
         if (!$this->is_valid_recurring_id($recurring_id)) {
             return array(
                 'paid' => false,
@@ -433,6 +439,12 @@ class WSZ_PayNL_Gateway_Integration
         }
 
         $result = $this->parse_authorize_response($decoded, $status_code);
+
+        if (empty($result['paid']) && 'PAY-1001' === strtoupper($this->first_scalar($decoded, array('request.errorId')))) {
+            $renewal_order->update_meta_data('_wsz_paynl_card_review', 'PAY-1001');
+            $renewal_order->save();
+            $result['message'] = $review_message;
+        }
 
         $result = apply_filters(
             'wsz_subs_paynl_recurring_charge_result',
@@ -810,11 +822,21 @@ class WSZ_PayNL_Gateway_Integration
     {
         $ip_address = '';
 
-        foreach (array($renewal_order, $subscription) as $order) {
+        // A renewal created from wp-admin can carry the operator's IP instead of the cardholder's.
+        $sources = array($subscription, $renewal_order);
+        $parent_id = (int) $subscription->get_meta('_wsz_parent_order_id', true);
+        $customer_id = (int) $subscription->get_customer_id();
+        if ($parent_id > 0 && $customer_id > 0 && $customer_id === (int) $renewal_order->get_customer_id()) {
+            $parent = wc_get_order($parent_id);
+            if ($parent instanceof WC_Order && $customer_id === (int) $parent->get_customer_id()) {
+                array_unshift($sources, $parent);
+            }
+        }
+        foreach ($sources as $order) {
             if (is_callable(array($order, 'get_customer_ip_address'))) {
                 $ip_address = (string) $order->get_customer_ip_address();
 
-                if ('' !== $ip_address) {
+                if (filter_var($ip_address, FILTER_VALIDATE_IP)) {
                     break;
                 }
             }
@@ -1390,6 +1412,7 @@ class WSZ_PayNL_Gateway_Integration
         // Only documented, bounded codes are logged; provider prose can echo sensitive data.
         $fields = array(
             'request_result' => array('request.result', '/^[01]$/D'),
+            'request_error_field' => array('request.errorFieldName', '/^(?:transaction[.](?:type|serviceId|description|reference|amount|currency|ipAddress|language|exchangeUrl)|payment[.](?:method|token[.]id))$/D'),
             'request_error_id' => array('request.errorId', '/^PAY-[0-9]{1,10}$/iD'),
             'transaction_state' => array('transaction.state', '/^-?[0-9]{1,6}$/D'),
             'transaction_state_name' => array('transaction.stateName', '/^(paid|pending|declined|denied|cancelled|failed|error|authorised|authorized)$/iD'),

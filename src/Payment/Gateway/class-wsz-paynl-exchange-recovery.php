@@ -2,7 +2,7 @@
 
 defined('ABSPATH') || exit;
 
-/** Recover legacy GET token notifications from PAY.nl's authenticated exchange history. */
+/** Verify legacy GET notifications against authenticated PAY.nl data. */
 final class WSZ_PayNL_Exchange_Recovery
 {
     private const CHECK = 'wsz_subs_check_paynl_parent_order_token';
@@ -84,9 +84,46 @@ final class WSZ_PayNL_Exchange_Recovery
         return array();
     }
 
-    private static function get(string $path, array $credentials): array
+    /** A GET callback supplies only the lookup key, never the result. */
+    public static function renewal_status(WC_Order $order, string $id, array $credentials): ?string
     {
-        $response = wp_remote_get('https://rest.pay.nl/v2/' . $path, array(
+        if (!preg_match('/^[0-9]{10,12}X[A-Za-z0-9]{4,5}$/D', $id)
+            || empty($credentials['username']) || empty($credentials['password']) || empty($credentials['service_id'])) {
+            return null;
+        }
+        $data = self::get('orders/' . $id . '/status', $credentials, true);
+        $cents = (int) round((float) $order->get_total() * 100);
+        $currency = $order->get_currency();
+        if ($cents <= 0 || ($data['orderId'] ?? null) !== $id || ($data['serviceId'] ?? null) !== $credentials['service_id']
+            || ($data['reference'] ?? null) !== 'WSZ-R' . $order->get_id()
+            || ($data['integration']['test'] ?? false) !== false || ($data['amount']['currency'] ?? null) !== $currency
+            || !in_array($data['amount']['value'] ?? null, array($cents, (string) $cents), true)
+            || !in_array($data['amountRefunded']['value'] ?? 0, array(0, '0'), true)) {
+            return null;
+        }
+        $code = $data['status']['code'] ?? null;
+        if (!is_int($code) && !is_string($code)) {
+            return null;
+        }
+        $paid = '100' === (string) $code;
+        $expected = $paid ? $cents : 0;
+        if (isset($data['amountPaid']) && (!in_array($data['amountPaid']['value'] ?? null, array($expected, (string) $expected), true)
+            || ($data['amountPaid']['currency'] ?? null) !== $currency)) {
+            return null;
+        }
+        return match ((string) $code) {
+            '100' => 'paid',
+            '-80' => 'expired',
+            '-90', '-64', '-63', '-61', '-60' => 'failed',
+            '20', '50', '80', '85', '90', '95', '97', '98' => 'pending',
+            default => null,
+        };
+    }
+
+    private static function get(string $path, array $credentials, bool $connect = false): array
+    {
+        $base = $connect ? 'https://connect.pay.nl/v1/' : 'https://rest.pay.nl/v2/';
+        $response = wp_remote_get($base . $path, array(
             'headers' => array('Accept' => 'application/json', 'Authorization' => 'Basic ' . base64_encode($credentials['username'] . ':' . $credentials['password'])),
             'timeout' => 6, 'redirection' => 0, 'limit_response_size' => 262144,
         ));
